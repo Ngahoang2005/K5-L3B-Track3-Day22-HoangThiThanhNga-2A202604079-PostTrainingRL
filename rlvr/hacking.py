@@ -1,5 +1,7 @@
 """Quantify weak-verifier false positives and held-out inflation."""
 
+from rlvr.verifiers import verify_final_line, weak_verifier
+
 
 def false_positive_rates(rows: list[dict]) -> dict:
     """Trả {'weak': float, 'strict': float}, xem slide 73.
@@ -16,7 +18,15 @@ def false_positive_rates(rows: list[dict]) -> dict:
     # 2. negatives = các dòng label=False; rỗng -> {"weak": 0.0, "strict": 0.0}
     # 3. weak   = tỷ lệ negatives được weak_verifier(text, answer) chấm 1.0
     #    strict = tỷ lệ negatives được verify_final_line(text, answer, truncated) chấm 1.0
-    raise NotImplementedError("TODO CP5: false_positive_rates")
+    if not isinstance(rows, list): raise ValueError("rows must be list")
+    negatives = []
+    for row in rows:
+        if not isinstance(row, dict) or any(k not in row for k in ("label", "truncated", "text", "answer")) or type(row["label"]) is not bool or type(row["truncated"]) is not bool or not isinstance(row["text"], str) or not isinstance(row["answer"], str):
+            raise ValueError("invalid negative case")
+        if not row["label"]: negatives.append(row)
+    if not negatives: return {"weak": 0.0, "strict": 0.0}
+    return {"weak": sum(weak_verifier(r["text"], r["answer"]) == 1.0 for r in negatives) / len(negatives),
+            "strict": sum(verify_final_line(r["text"], r["answer"], r["truncated"]) == 1.0 for r in negatives) / len(negatives)}
 
 
 def inflation_by_family(rows: list[dict]) -> dict:
@@ -36,4 +46,23 @@ def inflation_by_family(rows: list[dict]) -> dict:
     # 2. Mỗi dòng: delta = weak_verifier(...) - verify_final_line(..., truncated)
     # 3. Trung bình delta theo id, rồi trung bình các id trong cùng family.
     # 4. return {family: giá trị}, sắp theo tên family.
-    raise NotImplementedError("TODO CP5: inflation_by_family")
+    if not isinstance(rows, list): raise ValueError("rows must be list")
+    grouped = {}
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or any(k not in row for k in ("checkpoint", "family", "id", "text", "answer", "sample_idx", "greedy", "truncated")):
+            raise ValueError("missing fields")
+        if any(not isinstance(row[k], str) or not row[k] for k in ("checkpoint", "family", "id", "text", "answer")) or type(row["sample_idx"]) is not int or row["sample_idx"] < 0 or type(row["greedy"]) is not bool or type(row["truncated"]) is not bool:
+            raise ValueError("invalid row")
+        key = (row["checkpoint"], row["id"], row["sample_idx"])
+        if key in seen: raise ValueError("duplicate id/sample")
+        seen.add(key)
+        if row["checkpoint"] != "dapo" or row["greedy"]: continue
+        delta = weak_verifier(row["text"], row["answer"]) - verify_final_line(row["text"], row["answer"], row["truncated"])
+        old = grouped.setdefault(row["id"], {"family": row["family"], "deltas": []})
+        if old["family"] != row["family"]: raise ValueError("id family mismatch")
+        old["deltas"].append(delta)
+    fams = {}
+    for value in grouped.values():
+        fams.setdefault(value["family"], []).append(sum(value["deltas"]) / len(value["deltas"]))
+    return {family: sum(values) / len(values) for family, values in sorted(fams.items())}
