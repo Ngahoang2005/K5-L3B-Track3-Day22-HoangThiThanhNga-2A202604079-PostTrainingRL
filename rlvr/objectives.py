@@ -1,5 +1,7 @@
 """Scalar exercises for grouped policy objectives."""
 
+import math
+
 
 def group_advantages(rewards: list[float], G: int, scale: str = "group",
                      eps: float = 1e-4) -> tuple[list[float], float]:
@@ -26,7 +28,27 @@ def group_advantages(rewards: list[float], G: int, scale: str = "group",
     #        mẫu số: group -> std_g + eps, batch -> batch_std + eps, none -> 1
     #        advantage_i = (r_i - mean_g) / mẫu số   (mẫu số = 0 -> 0)
     # 4. return (advantages, số nhóm zero-std / số nhóm)
-    raise NotImplementedError("TODO CP2: group_advantages")
+    if (not isinstance(rewards, list) or type(G) is not int or G < 1 or len(rewards) % G
+            or type(eps) not in (int, float) or not math.isfinite(eps) or eps < 0
+            or any(type(x) not in (int, float) or not math.isfinite(x) for x in rewards)
+            or scale not in ("group", "batch", "none")):
+        raise ValueError("invalid rewards or parameters")
+    if not rewards: return [], 0.0
+    def std(values):
+        if len(values) < 2: return 0.0
+        avg = sum(values) / len(values)
+        return math.sqrt(sum((x - avg) ** 2 for x in values) / (len(values) - 1))
+    batch_std = std(rewards) if scale == "batch" else None
+    groups = [rewards[i:i + G] for i in range(0, len(rewards), G)]
+    out, zeros = [], 0
+    for group in groups:
+        avg = sum(group) / len(group)
+        group_std = std(group)
+        used_std = group_std if scale in ("group", "none") else batch_std
+        zeros += used_std <= 1e-8
+        denom = 1.0 if scale == "none" else used_std + eps
+        out.extend([(x - avg) / denom if denom else 0.0 for x in group])
+    return out, zeros / len(groups)
 
 
 def clipped_token_loss(ratio: float, adv: float, eps_low: float = 0.2,
@@ -43,7 +65,12 @@ def clipped_token_loss(ratio: float, adv: float, eps_low: float = 0.2,
     # 1. Kiểm tra miền -> ValueError. eps_high None -> dùng eps_low.
     # 2. clipped = clamp(ratio, 1 - eps_low, 1 + eps_high)
     # 3. return -min(ratio * adv, clipped * adv)
-    raise NotImplementedError("TODO CP2: clipped_token_loss")
+    values = (ratio, adv, eps_low) if eps_high is None else (ratio, adv, eps_low, eps_high)
+    if any(type(x) not in (int, float) or not math.isfinite(x) for x in values) or ratio < 0 or eps_low < 0 or (eps_high is not None and eps_high < 0):
+        raise ValueError("invalid clipping inputs")
+    high = eps_low if eps_high is None else eps_high
+    clipped = min(max(ratio, 1 - eps_low), 1 + high)
+    return -min(ratio * adv, clipped * adv)
 
 
 def aggregate_loss(per_token: list[list[float]], mask: list[list[int]], loss_type: str) -> float:
@@ -63,4 +90,17 @@ def aggregate_loss(per_token: list[list[float]], mask: list[list[int]], loss_typ
     # 2. kept_i = các token loss của completion i có mask = 1
     # 3. grpo: trung bình mỗi completion (rỗng -> 0), rồi trung bình các completion
     #    dapo: tổng mọi token giữ lại / tổng số token giữ lại (0 token -> 0.0)
-    raise NotImplementedError("TODO CP2: aggregate_loss")
+    if not isinstance(per_token, list) or not isinstance(mask, list) or len(per_token) != len(mask) or loss_type not in ("grpo", "dapo"):
+        raise ValueError("invalid batch")
+    rows = []
+    for losses, masks in zip(per_token, mask):
+        if not isinstance(losses, list) or not isinstance(masks, list) or len(losses) != len(masks): raise ValueError("row lengths differ")
+        kept = []
+        for loss, flag in zip(losses, masks):
+            if type(loss) not in (int, float) or not math.isfinite(loss) or type(flag) is not int or flag not in (0, 1): raise ValueError("invalid token")
+            if flag: kept.append(loss)
+        rows.append(kept)
+    if loss_type == "grpo":
+        return sum((sum(row) / len(row) if row else 0.0) for row in rows) / len(rows) if rows else 0.0
+    flat = [x for row in rows for x in row]
+    return sum(flat) / len(flat) if flat else 0.0
